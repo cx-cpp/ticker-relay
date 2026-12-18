@@ -54,7 +54,9 @@ seconds, then measures for 10 seconds, three times. It prints a table of medians
 - **delay**: from the relay handing a message over to a client reading it. Both run on one machine, so they read the
   same clock.
 - **relay CPU %**: CPU time of the relay process over the window; 100% is one core.
-- **dropped**: connections that failed or were closed. The relay closes a client that lets 4 MiB of messages pile up.
+- **dropped**: connections that failed or were closed. The relay closes a client that lets 128 KiB of messages pile up.
+- **skipped**: messages a server thread never got because it was more than 50 batches behind the feed. With both
+  limits the relay's memory stays bounded however far the load goes past what it can send.
 
 The relay and the load client are pinned to separate CPUs, half each. Use a machine with 4 or more CPUs, and keep other
 work off it while measuring. Try `--server-threads 2` and `--grid` (pairs of `clients:rate`) for other loads.

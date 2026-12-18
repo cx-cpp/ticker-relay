@@ -25,17 +25,27 @@ using namespace std::chrono_literals;
 
 using Batch = std::shared_ptr<const std::vector<std::string>>;
 
+// A server thread that falls behind gets no more batches until it catches up: memory stays bounded, and the
+// batches it missed are counted as skipped.
+constexpr int max_pending_batches = 50; // 50 ms of a synthetic feed
+
+struct Thread {
+    itda::EventLoop::Remote remote;
+    std::shared_ptr<std::atomic<int>> pending = std::make_shared<std::atomic<int>>(0); // batches handed over, not yet written
+};
+
 // What every thread shares: how to reach each server thread, and counters.
 struct Hub {
     std::mutex mutex;
-    std::vector<itda::EventLoop::Remote> threads; // one per server thread that has had a client
+    std::vector<Thread> threads; // one per server thread that has had a client
     std::atomic<long> clients{0};
     std::atomic<long> messages{0};   // from the feed
     std::atomic<long> deliveries{0}; // messages queued to clients
+    std::atomic<long> skipped{0};    // messages not handed to a server thread that was behind
 
-    void join(itda::EventLoop::Remote thread) {
+    void join(itda::EventLoop::Remote remote) {
         const std::lock_guard lock(mutex);
-        threads.push_back(std::move(thread));
+        threads.push_back({std::move(remote)});
     }
     void broadcast(Batch batch);
 };
@@ -55,9 +65,20 @@ void fan_out(Hub &hub, const std::vector<std::string> &batch) {
 }
 
 void Hub::broadcast(Batch batch) {
-    messages.fetch_add(static_cast<long>(batch->size()), std::memory_order_relaxed);
+    const auto size = static_cast<long>(batch->size());
+    messages.fetch_add(size, std::memory_order_relaxed);
     const std::lock_guard lock(mutex);
-    for (auto &thread : threads) thread.call([this, batch] { fan_out(*this, *batch); });
+    for (auto &thread : threads) {
+        if (thread.pending->load(std::memory_order_relaxed) >= max_pending_batches) {
+            skipped.fetch_add(size, std::memory_order_relaxed);
+            continue;
+        }
+        thread.pending->fetch_add(1, std::memory_order_relaxed);
+        thread.remote.call([this, batch, pending = thread.pending] {
+            fan_out(*this, *batch);
+            pending->fetch_sub(1, std::memory_order_relaxed);
+        });
+    }
 }
 
 itda::Async<> subscriber(http::WebSocket ws, std::shared_ptr<Hub> hub) {
@@ -73,7 +94,7 @@ itda::Async<> subscriber(http::WebSocket ws, std::shared_ptr<Hub> hub) {
 }
 
 http::Response stats(std::shared_ptr<Hub> hub) {
-    return http::Response::json(itda::Json{{"clients", hub->clients.load()}, {"messages", hub->messages.load()}, {"deliveries", hub->deliveries.load()}});
+    return http::Response::json(itda::Json{{"clients", hub->clients.load()}, {"messages", hub->messages.load()}, {"deliveries", hub->deliveries.load()}, {"skipped", hub->skipped.load()}});
 }
 
 // Feeds ---------------------------------------------------------------------------------------------------------
@@ -189,7 +210,8 @@ int main(int argc, char **argv) {
         router.websocket("/ticker", subscriber, hub);
         router.get("/stats", stats, hub);
         std::fprintf(stderr, "relay: ws://%s:%u/ticker, %zu threads, source %s\n", settings.host.c_str(), settings.port, settings.threads, settings.source.c_str());
-        http::run({.host = settings.host, .port = settings.port, .threads = settings.threads, .timeouts = {.ping = 0ms}}, router);
+        http::run({.host = settings.host, .port = settings.port, .threads = settings.threads, .timeouts = {.ping = 0ms},
+                   .limits = {.max_send_queue = 128 * 1024}}, router); // a client 128 KiB behind is disconnected
 
         feed_loop.remote().call([&] { feed_loop.stop(); });
         feed.join();
