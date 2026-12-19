@@ -72,13 +72,16 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(*http.Request) bool { return true },
 }
 
+var buffers = sync.Pool{New: func() any { return new([]byte) }}
+
 // Writes everything that is waiting in one call, as itda's writer does.
 func (c *client) write(done chan struct{}) {
-	var out []byte
 	for {
 		select {
 		case frame := <-c.send:
-			out = append(out[:0], frame...)
+			// Borrowed for one write: a buffer kept per client would stay at its largest backlog.
+			buffer := buffers.Get().(*[]byte)
+			out := append((*buffer)[:0], frame...)
 			for n := len(c.send); n > 0; n-- {
 				out = append(out, <-c.send...)
 			}
@@ -88,6 +91,8 @@ func (c *client) write(done chan struct{}) {
 				return
 			}
 			c.pending.Add(-int64(len(out)))
+			*buffer = out
+			buffers.Put(buffer)
 		case <-done:
 			return
 		}
