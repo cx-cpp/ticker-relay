@@ -99,6 +99,20 @@ Every run in the table delivered all messages, with no connection dropped and no
 - **Spread between sessions:** an earlier session measured p50 10.1 ms (5,000) and 54 ms (10,000) for the itda relay.
   The rows for 5,000 and 10,000 clients were measured back to back; the smaller ones were not.
 
+### io_uring
+
+Building itda with `-DRELAY_IOURING=ON` gave no gain for this load. One run of the grid (3 runs per row, median),
+measured in a later session than the epoll rows, so small differences may be noise:
+
+| clients | build | p50 ms | p99 ms | CPU % | RSS MiB |
+|---:|---|---:|---:|---:|---:|
+| 5,000 | epoll | 5.0 | 19.2 | 583 | 73 |
+| | io_uring | 6.6 | 41.9 | 618 | 80 |
+| 10,000 | epoll | 43.0 | 73.8 | 679 | 167 |
+| | io_uring | 34.2 | 117.0 | 677 | 216 |
+
+No messages were lost and no connection dropped with either build. epoll stays the default.
+
 ## Compare with Go
 
 `go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only; messages waiting for a client are written together, as itda does). It needs Go 1.21 or newer.
