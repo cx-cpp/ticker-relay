@@ -113,6 +113,31 @@ measured in a later session than the epoll rows, so small differences may be noi
 
 No messages were lost and no connection dropped with either build. epoll stays the default.
 
+## Two machines
+
+The relay on one machine, the load client on the other, both on wired Ethernet. The load client estimates the difference
+between the two clocks from the relay's `/time`; the delay is then off by at most half the round trip it prints as
+`clock_rtt_us`. 1 Gbps carries about 150,000 of these messages a second, so for 100 messages a second stay at 1,500
+clients or fewer.
+
+A relay binary that needs nothing installed on the other machine:
+
+```sh
+cmake -S . -B build-static -DCMAKE_EXE_LINKER_FLAGS=-static -DOPENSSL_USE_STATIC_LIBS=ON
+cmake --build build-static -j --target relay
+CGO_ENABLED=0 go -C go build -o ../build-static/relay-go .
+scp build-static/relay build-static/relay-go user@192.168.0.10:
+```
+
+```sh
+# on the relay's machine
+./relay --host 0.0.0.0 --threads 2 --rate 100
+./relay-go --host 0.0.0.0 --threads 2 --rate 100 --port 8081   # to compare, one at a time
+
+# on the other
+python3 scripts/bench.py build --url ws://192.168.0.10:8080/ticker --grid 500:100,1000:100,1500:100
+```
+
 ## Compare with Go
 
 `go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only; messages waiting for a client are written together, as itda does). It needs Go 1.21 or newer.

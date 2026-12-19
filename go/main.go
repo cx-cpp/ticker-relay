@@ -12,7 +12,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -31,6 +33,7 @@ var (
 	nClients, messages, deliveries, skipped atomic.Int64
 	shards                                  []*shard
 	nextShard                               atomic.Uint64
+	feedRate                                int64
 )
 
 type client struct {
@@ -133,7 +136,29 @@ func ticker(w http.ResponseWriter, r *http.Request) {
 
 func stats(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]int64{"clients": nClients.Load(), "messages": messages.Load(), "deliveries": deliveries.Load(), "skipped": skipped.Load()})
+	json.NewEncoder(w).Encode(map[string]int64{"clients": nClients.Load(), "messages": messages.Load(), "deliveries": deliveries.Load(), "skipped": skipped.Load(),
+		"rate": feedRate, "threads": int64(len(shards)), "cpu_ms": cpuMs(), "rss_kib": rssKiB()})
+}
+
+// CPU time of this process so far, and its resident memory: the load client may be on another machine.
+func cpuMs() int64 {
+	var u unix.Rusage
+	unix.Getrusage(unix.RUSAGE_SELF, &u)
+	return (u.Utime.Nano() + u.Stime.Nano()) / 1e6
+}
+
+func rssKiB() int64 {
+	data, _ := os.ReadFile("/proc/self/status")
+	_, rest, _ := strings.Cut(string(data), "VmRSS:")
+	var kib int64
+	fmt.Sscan(rest, &kib)
+	return kib
+}
+
+// This machine's clock, so a load client on another one can work out the difference between the two.
+func timeNow(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	fmt.Fprintf(w, `{"ns":%d}`, nowNs())
 }
 
 // CLOCK_MONOTONIC: the clock the load client reads (std::chrono::steady_clock).
@@ -196,9 +221,11 @@ func main() {
 		shards = append(shards, s)
 		go s.run()
 	}
+	feedRate = *rate
 	go feed(*rate, *markets)
 	http.HandleFunc("/ticker", ticker)
 	http.HandleFunc("/stats", stats)
+	http.HandleFunc("/time", timeNow)
 	log.Printf("relay (go): ws://%s:%d/ticker, %d threads", *host, *port, *threads)
 	log.Fatal(http.ListenAndServe(fmt.Sprintf("%s:%d", *host, *port), nil))
 }
