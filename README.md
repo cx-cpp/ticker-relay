@@ -54,7 +54,9 @@ seconds, then measures for 10 seconds, three times. It prints a table of medians
 - **delay**: from the relay handing a message over to a client reading it. Both run on one machine, so they read the
   same clock.
 - **relay CPU %**: CPU time of the relay process over the window; 100% is one core.
-- **dropped**: connections that failed or were closed. The relay closes a client that lets 4 MiB of messages pile up.
+- **dropped**: connections that failed or were closed. The relay closes a client that lets 128 KiB of messages pile up.
+- **skipped**: messages a server thread never got because it was more than 50 batches behind the feed. With both
+  limits the relay's memory stays bounded however far the load goes past what it can send.
 
 The relay and the load client are pinned to separate CPUs, half each. Use a machine with 4 or more CPUs, and keep other
 work off it while measuring. Try `--server-threads 2` and `--grid` (pairs of `clients:rate`) for other loads.
@@ -66,6 +68,19 @@ WSL 2 runs a real Linux kernel, so the steps above work as they are.
 - Clone and build inside WSL (`~/...`), not under `/mnt/c`, where file access is slow.
 - `nproc` and `free -g` show what WSL may use; `%UserProfile%\.wslconfig` raises it.
 - Run the relay and the load client both inside WSL.
+
+## Compare with Go
+
+`go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only; messages waiting for a client are written together, as itda does). It needs Go 1.21 or newer.
+Put it next to the same load client, and `bench.py` runs it like the C++ relay:
+
+```sh
+mkdir -p build-go && cp build/load build-go/ && go -C go build -o ../build-go/relay .
+python3 scripts/bench.py build    --server-threads 7
+python3 scripts/bench.py build-go --server-threads 7
+```
+
+For the Go relay, `--server-threads` is the number of client shards, and `GOMAXPROCS` is that plus one for the feed.
 
 ## How it works
 

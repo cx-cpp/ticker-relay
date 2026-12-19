@@ -8,9 +8,9 @@ The relay and the load client get separate CPUs (taskset): the first half of the
 for the load client, so they do not slow each other down. Results go to results/<time>.json, and a table
 of medians is printed.
 """
-import argparse, json, os, shutil, signal, socket, statistics, subprocess, sys, time
+import argparse, json, os, shutil, signal, socket, statistics, subprocess, sys, time, urllib.request
 
-DEFAULT_GRID = "100:100,1000:100,1000:1000,5000:100,5000:500,10000:100"
+DEFAULT_GRID = "100:100,1000:100,2000:100,5000:100,10000:100"
 
 
 def wait_for_port(port, timeout=5):
@@ -54,6 +54,8 @@ def run_once(build, clients, rate, args, port):
         if out.returncode != 0:
             raise RuntimeError(out.stderr)
         result = json.loads(out.stdout)
+        with urllib.request.urlopen(f"http://127.0.0.1:{port}/stats", timeout=5) as response:
+            result["relay"] = json.load(response)  # skipped > 0: the relay could not keep up with the feed
         result.update(rate=rate, expected_per_s=clients * rate, server_threads=args.server_threads, load_threads=load_threads)
         return result
     finally:
@@ -86,7 +88,8 @@ def main():
             print(f"clients {clients}, {rate} msg/s, run {i + 1}/{args.runs}", file=sys.stderr)
             result = run_once(args.build, clients, rate, args, 18500 + len(runs) % 100)
             print(f"  {result['messages_per_s']:.0f} deliveries/s, p50 {result['delay_us']['p50']:.0f} us, "
-                  f"p99 {result['delay_us']['p99']:.0f} us, relay CPU {result['server_cpu_percent']:.0f}%", file=sys.stderr)
+                  f"p99 {result['delay_us']['p99']:.0f} us, relay CPU {result['server_cpu_percent']:.0f}%, "
+                  f"RSS {result['server_rss_mib']:.0f} MiB, skipped {result['relay']['skipped']}, dropped {result['disconnected'] + result['failed']}", file=sys.stderr)
             runs.append(result)
 
     os.makedirs("results", exist_ok=True)
@@ -94,15 +97,15 @@ def main():
     with open(path, "w") as file:
         json.dump({"machine": machine, "settings": vars(args), "runs": runs}, file, indent=1)
 
-    print("| clients | feed msg/s | deliveries/s (expected) | p50 ms | p99 ms | p99.9 ms | relay CPU % | relay RSS MiB | dropped |")
-    print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+    print("| clients | feed msg/s | deliveries/s (expected) | p50 ms | p99 ms | p99.9 ms | relay CPU % | relay RSS MiB | dropped | skipped |")
+    print("|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
     for clients, rate in grid:
         rows = [r for r in runs if r["connections"] == clients and r["rate"] == rate]
         med = lambda f: statistics.median(f(r) for r in rows)
         print(f"| {clients} | {rate} | {med(lambda r: r['messages_per_s']):.0f} ({clients * rate}) "
               f"| {med(lambda r: r['delay_us']['p50']) / 1000:.2f} | {med(lambda r: r['delay_us']['p99']) / 1000:.2f} "
               f"| {med(lambda r: r['delay_us']['p999']) / 1000:.2f} | {med(lambda r: r['server_cpu_percent']):.0f} "
-              f"| {med(lambda r: r['server_rss_mib']):.0f} | {max(r['disconnected'] + r['failed'] for r in rows)} |")
+              f"| {med(lambda r: r['server_rss_mib']):.0f} | {max(r['disconnected'] + r['failed'] for r in rows)} | {max(r['relay']['skipped'] for r in rows)} |")
     print(f"\nsaved {path}", file=sys.stderr)
 
 
