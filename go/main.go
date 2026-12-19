@@ -1,7 +1,9 @@
 // The same relay in Go with gorilla/websocket, to compare against relay.cpp. Synthetic feed only.
 //
 // It takes the options scripts/bench.py passes and follows relay.cpp: the feed hands each batch to every shard
-// once, a client 128 KiB behind is disconnected, and a shard 50 batches behind skips batches.
+// once, messages waiting for a client are written together, a client 128 KiB behind is disconnected, and a shard
+// 50 batches behind skips batches. gorilla/websocket does the handshake and reading; it writes one message per call,
+// so the frames are built here and written to the connection in one call.
 package main
 
 import (
@@ -21,7 +23,8 @@ import (
 
 const (
 	maxPendingBatches = 50
-	clientQueue       = 128 * 1024 / 750 // messages of about 750 bytes
+	maxSendQueue      = 128 * 1024 // bytes, as in relay.cpp
+	clientQueue       = 256        // messages; maxSendQueue is reached first
 )
 
 var (
@@ -31,14 +34,15 @@ var (
 )
 
 type client struct {
-	conn *websocket.Conn
-	send chan *websocket.PreparedMessage
+	conn    *websocket.Conn
+	send    chan []byte  // frames
+	pending atomic.Int64 // bytes queued or being written
 }
 
 type shard struct {
 	mu      sync.Mutex
 	clients map[*client]struct{}
-	batches chan []*websocket.PreparedMessage
+	batches chan [][]byte
 }
 
 func (s *shard) run() {
@@ -46,16 +50,14 @@ func (s *shard) run() {
 		queued := 0
 		s.mu.Lock()
 		for c := range s.clients {
-			for _, m := range batch {
-				select {
-				case c.send <- m:
-					queued++
-					continue
-				default: // too far behind
+			for _, frame := range batch {
+				if c.pending.Add(int64(len(frame))) > maxSendQueue { // too far behind
 					delete(s.clients, c)
 					c.conn.Close()
+					break
 				}
-				break
+				c.send <- frame // never blocks: maxSendQueue bytes are fewer than clientQueue frames
+				queued++
 			}
 		}
 		s.mu.Unlock()
@@ -70,12 +72,39 @@ var upgrader = websocket.Upgrader{
 	CheckOrigin:     func(*http.Request) bool { return true },
 }
 
+// Writes everything that is waiting in one call, as itda's writer does.
+func (c *client) write(done chan struct{}) {
+	var out []byte
+	for {
+		select {
+		case frame := <-c.send:
+			out = append(out[:0], frame...)
+			for n := len(c.send); n > 0; n-- {
+				out = append(out, <-c.send...)
+			}
+			// One Write call is not interleaved with the control frames gorilla sends from the reader.
+			if _, err := c.conn.UnderlyingConn().Write(out); err != nil {
+				c.conn.Close()
+				return
+			}
+			c.pending.Add(-int64(len(out)))
+		case <-done:
+			return
+		}
+	}
+}
+
+// An unmasked text frame (RFC 6455), for payloads of 126 to 65535 bytes.
+func textFrame(payload []byte) []byte {
+	return append([]byte{0x81, 126, byte(len(payload) >> 8), byte(len(payload))}, payload...)
+}
+
 func ticker(w http.ResponseWriter, r *http.Request) {
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
-	c := &client{conn: conn, send: make(chan *websocket.PreparedMessage, clientQueue)}
+	c := &client{conn: conn, send: make(chan []byte, clientQueue)}
 	s := shards[nextShard.Add(1)%uint64(len(shards))]
 	s.mu.Lock()
 	s.clients[c] = struct{}{}
@@ -83,19 +112,7 @@ func ticker(w http.ResponseWriter, r *http.Request) {
 	nClients.Add(1)
 
 	done := make(chan struct{})
-	go func() {
-		for {
-			select {
-			case m := <-c.send:
-				if conn.WritePreparedMessage(m) != nil {
-					conn.Close()
-					return
-				}
-			case <-done:
-				return
-			}
-		}
-	}()
+	go c.write(done)
 	for { // clients only listen; this ends when the connection does
 		if _, _, err := conn.NextReader(); err != nil {
 			break
@@ -140,14 +157,10 @@ func feed(rate, markets int64) {
 		if due <= 0 {
 			continue
 		}
-		batch := make([]*websocket.PreparedMessage, 0, due)
+		batch := make([][]byte, 0, due)
 		stamp := nowNs()
 		for i := int64(0); i < due; i++ {
-			m, err := websocket.NewPreparedMessage(websocket.TextMessage, fmt.Appendf(nil, tickerFormat, stamp, (sent+i)%markets))
-			if err != nil {
-				log.Fatal(err)
-			}
-			batch = append(batch, m)
+			batch = append(batch, textFrame(fmt.Appendf(nil, tickerFormat, stamp, (sent+i)%markets)))
 		}
 		sent += due
 		messages.Add(due)
@@ -174,7 +187,7 @@ func main() {
 	}
 	runtime.GOMAXPROCS(*threads + 1)
 	for i := 0; i < *threads; i++ {
-		s := &shard{clients: map[*client]struct{}{}, batches: make(chan []*websocket.PreparedMessage, maxPendingBatches)}
+		s := &shard{clients: map[*client]struct{}{}, batches: make(chan [][]byte, maxPendingBatches)}
 		shards = append(shards, s)
 		go s.run()
 	}
