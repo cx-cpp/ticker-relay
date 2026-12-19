@@ -7,7 +7,7 @@
 // The error is at most half that round trip, plus how much the clocks drifted apart (clock_drift_us, spread evenly).
 //
 //   load --url ws://127.0.0.1:8080/ticker --connections 1000 --threads 2 --warmup 3 --duration 10
-#include <ieum/itda.hpp>
+#include <cx/net.hpp>
 #include <sys/resource.h>
 #include <unistd.h>
 #include <algorithm>
@@ -22,8 +22,8 @@
 #include <thread>
 #include <vector>
 
-namespace itda = ieum::itda;
-namespace http = ieum::itda::http;
+namespace net = cx::net;
+namespace http = cx::net::http;
 using namespace std::chrono_literals;
 
 std::int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -77,7 +77,7 @@ struct PerThread {
     long bytes = 0;
 };
 
-itda::Async<> reader(http::WebSocket ws, std::shared_ptr<Shared> shared, PerThread *mine) {
+net::Async<> reader(http::WebSocket ws, std::shared_ptr<Shared> shared, PerThread *mine) {
     while (auto message = co_await ws.receive()) {
         const auto arrived = now_ns();
         if (arrived < shared->start_ns.load(std::memory_order_relaxed) || arrived >= shared->end_ns.load(std::memory_order_relaxed)) continue;
@@ -93,12 +93,12 @@ itda::Async<> reader(http::WebSocket ws, std::shared_ptr<Shared> shared, PerThre
     shared->disconnected.fetch_add(1, std::memory_order_relaxed);
 }
 
-itda::Async<> connector(std::string url, long count, std::shared_ptr<Shared> shared, PerThread *mine) {
+net::Async<> connector(std::string url, long count, std::shared_ptr<Shared> shared, PerThread *mine) {
     for (long i = 0; i < count; ++i) {
         try {
             auto ws = co_await http::connect_websocket(url, {.timeout = 10s});
             shared->connected.fetch_add(1, std::memory_order_relaxed);
-            itda::EventLoop::current().spawn(reader(std::move(ws), shared, mine));
+            net::EventLoop::current().spawn(reader(std::move(ws), shared, mine));
         } catch (const std::exception &error) {
             if (shared->failed.fetch_add(1) < 5) std::fprintf(stderr, "load: connect: %s\n", error.what());
         }
@@ -118,7 +118,7 @@ struct Relay {
     std::string error;
 };
 
-itda::Async<> ask(std::string base, int pings, Relay *out) {
+net::Async<> ask(std::string base, int pings, Relay *out) {
     try {
         http::Client client({.timeout = 10s});
         for (int i = 0; i < pings; ++i) {
@@ -126,13 +126,13 @@ itda::Async<> ask(std::string base, int pings, Relay *out) {
             const auto reply = co_await client.get(base + "/time");
             const auto after = now_ns();
             if (after - before >= out->rtt_ns) continue;
-            const auto json = itda::Json::parse(reply.body);
+            const auto json = net::Json::parse(reply.body);
             out->rtt_ns = after - before;
             out->at_ns = before + (after - before) / 2;
             out->offset_ns = json["ns"].as_int() - out->at_ns;
         }
         const auto reply = co_await client.get(base + "/stats");
-        const auto json = itda::Json::parse(reply.body);
+        const auto json = net::Json::parse(reply.body);
         out->cpu_ms = json["cpu_ms"].as_int();
         out->rss_kib = json["rss_kib"].as_int();
         out->skipped = json["skipped"].as_int();
@@ -145,7 +145,7 @@ itda::Async<> ask(std::string base, int pings, Relay *out) {
 
 Relay query(const std::string &base, int pings) {
     Relay relay;
-    itda::EventLoop loop;
+    net::EventLoop loop;
     loop.spawn(ask(base, pings, &relay));
     loop.run();
     if (!relay.error.empty()) {
@@ -177,11 +177,11 @@ int main(int argc, char **argv) {
     auto shared = std::make_shared<Shared>();
     const Relay first = query(base, 200);
     shared->offset_ns = first.offset_ns;
-    std::vector<std::unique_ptr<itda::EventLoop>> loops;
+    std::vector<std::unique_ptr<net::EventLoop>> loops;
     std::vector<std::unique_ptr<PerThread>> results;
     std::vector<std::thread> workers;
     for (int t = 0; t < threads; ++t) {
-        loops.push_back(std::make_unique<itda::EventLoop>());
+        loops.push_back(std::make_unique<net::EventLoop>());
         results.push_back(std::make_unique<PerThread>());
     }
     for (int t = 0; t < threads; ++t) {

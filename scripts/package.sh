@@ -15,10 +15,10 @@ cmake --build "$out/cmake" -j --target relay load
 cp "$out/cmake/relay" "$out/cmake/load" scripts/bench.py "$pkg/"
 cp scripts/package-README.txt "$pkg/README.txt"
 
-ieum=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_IEUM:[^=]*=//p' "$out/cmake/CMakeCache.txt")
+cx=$(sed -n 's/^FETCHCONTENT_SOURCE_DIR_CX:[^=]*=//p' "$out/cmake/CMakeCache.txt")
 modules=$(cd go && go env GOMODCACHE)
 cp LICENSE "$pkg/licenses/ticker-relay"
-cp "${ieum:-$out/cmake/_deps/ieum-src}/LICENSE" "$pkg/licenses/ieum"
+cp "${cx:-$out/cmake/_deps/cx-src}/LICENSE" "$pkg/licenses/cx"
 cp "$modules"/github.com/gorilla/websocket@*/LICENSE "$pkg/licenses/gorilla-websocket"
 cp "$modules"/golang.org/x/sys@*/LICENSE "$pkg/licenses/golang-x-sys"
 cp /usr/share/common-licenses/Apache-2.0 "$pkg/licenses/openssl-Apache-2.0"

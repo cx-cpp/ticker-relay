@@ -77,7 +77,7 @@ var upgrader = websocket.Upgrader{
 
 var buffers = sync.Pool{New: func() any { return new([]byte) }}
 
-// Writes everything that is waiting in one call, as itda's writer does.
+// Writes everything that is waiting in one call, as cx::net's writer does.
 func (c *client) write(done chan struct{}) {
 	for {
 		select {

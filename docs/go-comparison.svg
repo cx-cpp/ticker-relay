@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="760" height="380" viewBox="0 0 760 380" font-family="system-ui,sans-serif" font-size="12">
 <rect width="760" height="380" fill="#ffffff"/>
 <rect x="20" y="14" width="12" height="12" rx="2" fill="#257de0"/>
-<text x="38" y="24" fill="#191919" >ticker-relay (itda, C++)</text>
+<text x="38" y="24" fill="#191919" >ticker-relay (cx::net, C++)</text>
 <rect x="210" y="14" width="12" height="12" rx="2" fill="#f47230"/>
 <text x="228" y="24" fill="#191919" >Go (gorilla/websocket)</text>
 <text x="740" y="24" fill="#666666" text-anchor="end">lower is better</text>

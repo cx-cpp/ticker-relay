@@ -5,8 +5,8 @@
 //
 // Every server thread keeps its own list of clients. The feed hands each batch of messages to every thread once,
 // and each thread writes them to its own clients, so no work is done per client across threads.
-#include <ieum/itda.hpp>
-#include <ieum/itda/tls.hpp>
+#include <cx/net.hpp>
+#include <cx/net/tls.hpp>
 #include <sys/resource.h>
 #include <atomic>
 #include <chrono>
@@ -20,8 +20,8 @@
 #include <thread>
 #include <vector>
 
-namespace itda = ieum::itda;
-namespace http = ieum::itda::http;
+namespace net = cx::net;
+namespace http = cx::net::http;
 using namespace std::chrono_literals;
 
 using Batch = std::shared_ptr<const std::vector<std::string>>;
@@ -31,7 +31,7 @@ using Batch = std::shared_ptr<const std::vector<std::string>>;
 constexpr int max_pending_batches = 50; // 50 ms of a synthetic feed
 
 struct Thread {
-    itda::EventLoop::Remote remote;
+    net::EventLoop::Remote remote;
     std::shared_ptr<std::atomic<int>> pending = std::make_shared<std::atomic<int>>(0); // batches handed over, not yet written
 };
 
@@ -45,7 +45,7 @@ struct Hub {
     std::atomic<long> deliveries{0}; // messages queued to clients
     std::atomic<long> skipped{0};    // messages not handed to a server thread that was behind
 
-    void join(itda::EventLoop::Remote remote) {
+    void join(net::EventLoop::Remote remote) {
         const std::lock_guard lock(mutex);
         threads.push_back({std::move(remote)});
     }
@@ -83,9 +83,9 @@ void Hub::broadcast(Batch batch) {
     }
 }
 
-itda::Async<> subscriber(http::WebSocket ws, std::shared_ptr<Hub> hub) {
+net::Async<> subscriber(http::WebSocket ws, std::shared_ptr<Hub> hub) {
     if (!local.joined) {
-        hub->join(itda::EventLoop::current().remote());
+        hub->join(net::EventLoop::current().remote());
         local.joined = true;
     }
     local.clients.push_back(ws);
@@ -110,14 +110,14 @@ long rss_kib() {
 }
 
 http::Response stats(std::shared_ptr<Hub> hub) {
-    return http::Response::json(itda::Json{{"clients", hub->clients.load()}, {"messages", hub->messages.load()}, {"deliveries", hub->deliveries.load()}, {"skipped", hub->skipped.load()},
+    return http::Response::json(net::Json{{"clients", hub->clients.load()}, {"messages", hub->messages.load()}, {"deliveries", hub->deliveries.load()}, {"skipped", hub->skipped.load()},
                                            {"rate", hub->rate}, {"threads", hub->server_threads}, {"cpu_ms", cpu_ms()}, {"rss_kib", rss_kib()}});
 }
 
 std::int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
 // This machine's clock, so a load client on another one can work out the difference between the two.
-http::Response time_now() { return http::Response::json(itda::Json{{"ns", now_ns()}}); }
+http::Response time_now() { return http::Response::json(net::Json{{"ns", now_ns()}}); }
 
 // Feeds ---------------------------------------------------------------------------------------------------------
 
@@ -139,11 +139,11 @@ std::string synthetic_ticker(int market, std::int64_t sent_ns) {
 }
 
 // rate messages a second, handed over every millisecond.
-itda::Async<> synthetic_feed(std::shared_ptr<Hub> hub, long rate, int markets) {
+net::Async<> synthetic_feed(std::shared_ptr<Hub> hub, long rate, int markets) {
     const auto start = std::chrono::steady_clock::now();
     long sent = 0;
     while (true) {
-        co_await itda::sleep_for(1ms);
+        co_await net::sleep_for(1ms);
         const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         const long due = static_cast<long>(elapsed * static_cast<double>(rate)) - sent;
         if (due <= 0) continue;
@@ -157,9 +157,9 @@ itda::Async<> synthetic_feed(std::shared_ptr<Hub> hub, long rate, int markets) {
 }
 
 // Every KRW market on Upbit, relayed as received. Reconnects a second after the connection ends.
-itda::Async<> upbit_feed(std::shared_ptr<Hub> hub) {
+net::Async<> upbit_feed(std::shared_ptr<Hub> hub) {
     http::Client upbit({.timeout = 5s, .max_response_body = 4 * 1024 * 1024});
-    const auto markets = itda::Json::parse((co_await upbit.get("https://api.upbit.com/v1/market/all")).body);
+    const auto markets = net::Json::parse((co_await upbit.get("https://api.upbit.com/v1/market/all")).body);
     std::string codes;
     for (const auto &market : markets.items())
         if (const auto code = market["market"].as_string(); code.starts_with("KRW-")) codes += (codes.empty() ? "\"" : ",\"") + code + "\"";
@@ -173,7 +173,7 @@ itda::Async<> upbit_feed(std::shared_ptr<Hub> hub) {
         } catch (const std::exception &error) {
             std::fprintf(stderr, "upbit: %s\n", error.what());
         }
-        co_await itda::sleep_for(1s);
+        co_await net::sleep_for(1s);
     }
 }
 
@@ -221,7 +221,7 @@ int main(int argc, char **argv) {
         hub->server_threads = static_cast<long>(settings.threads);
 
         // The feed runs on a thread of its own, so the server threads only write to clients.
-        itda::EventLoop feed_loop;
+        net::EventLoop feed_loop;
         std::thread feed([&] {
             if (settings.source == "upbit") feed_loop.spawn(upbit_feed(hub));
             else feed_loop.spawn(synthetic_feed(hub, settings.rate, settings.markets));
