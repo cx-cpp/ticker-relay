@@ -69,6 +69,19 @@ WSL 2 runs a real Linux kernel, so the steps above work as they are.
 - `nproc` and `free -g` show what WSL may use; `%UserProfile%\.wslconfig` raises it.
 - Run the relay and the load client both inside WSL.
 
+## Compare with Go
+
+`go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only). It needs Go 1.22 or newer.
+Put it next to the same load client, and `bench.py` runs it like the C++ relay:
+
+```sh
+mkdir -p build-go && cp build/load build-go/ && go -C go build -o ../build-go/relay .
+python3 scripts/bench.py build    --server-threads 7
+python3 scripts/bench.py build-go --server-threads 7
+```
+
+For the Go relay, `--server-threads` is the number of client shards, and `GOMAXPROCS` is that plus one for the feed.
+
 ## How it works
 
 The feed runs on a thread of its own. Every server thread keeps a list of its own clients. The feed hands each batch
