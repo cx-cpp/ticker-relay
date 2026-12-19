@@ -3,7 +3,7 @@
 두 컴퓨터 모두 랜선을 연결하고, 다른 프로그램은 닫으세요. 설치할 것은 없고, 접속하는 컴퓨터에 python3만 있으면 됩니다.
 
 [두 컴퓨터 모두] 내려받고 압축 풀기
-  wget https://github.com/ieum-cpp/ticker-relay/releases/download/bench-20261220/ticker-relay-bench.tar.gz
+  wget https://github.com/cx-cpp/ticker-relay/releases/download/bench-20261220/ticker-relay-bench.tar.gz
   tar xzf ticker-relay-bench.tar.gz
   cd ticker-relay-bench
 
