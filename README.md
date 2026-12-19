@@ -71,7 +71,7 @@ WSL 2 runs a real Linux kernel, so the steps above work as they are.
 
 ## Compare with Go
 
-`go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only). It needs Go 1.22 or newer.
+`go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only). It needs Go 1.21 or newer.
 Put it next to the same load client, and `bench.py` runs it like the C++ relay:
 
 ```sh

@@ -173,7 +173,7 @@ func main() {
 		log.Fatal("only --source synthetic, --threads 1 or more")
 	}
 	runtime.GOMAXPROCS(*threads + 1)
-	for range *threads {
+	for i := 0; i < *threads; i++ {
 		s := &shard{clients: map[*client]struct{}{}, batches: make(chan []*websocket.PreparedMessage, maxPendingBatches)}
 		shards = append(shards, s)
 		go s.run()
