@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -38,6 +39,7 @@ struct Thread {
 struct Hub {
     std::mutex mutex;
     std::vector<Thread> threads; // one per server thread that has had a client
+    long rate = 0, server_threads = 0; // of the settings, for /stats
     std::atomic<long> clients{0};
     std::atomic<long> messages{0};   // from the feed
     std::atomic<long> deliveries{0}; // messages queued to clients
@@ -93,13 +95,31 @@ itda::Async<> subscriber(http::WebSocket ws, std::shared_ptr<Hub> hub) {
     hub->clients.fetch_sub(1, std::memory_order_relaxed);
 }
 
-http::Response stats(std::shared_ptr<Hub> hub) {
-    return http::Response::json(itda::Json{{"clients", hub->clients.load()}, {"messages", hub->messages.load()}, {"deliveries", hub->deliveries.load()}, {"skipped", hub->skipped.load()}});
+// CPU time of this process so far, and its resident memory: the load client may be on another machine.
+long cpu_ms() {
+    rusage usage{};
+    getrusage(RUSAGE_SELF, &usage);
+    return (usage.ru_utime.tv_sec + usage.ru_stime.tv_sec) * 1000 + (usage.ru_utime.tv_usec + usage.ru_stime.tv_usec) / 1000;
 }
 
-// Feeds ---------------------------------------------------------------------------------------------------------
+long rss_kib() {
+    std::ifstream file("/proc/self/status");
+    for (std::string line; std::getline(file, line);)
+        if (line.starts_with("VmRSS:")) return std::stol(line.substr(6));
+    return 0;
+}
+
+http::Response stats(std::shared_ptr<Hub> hub) {
+    return http::Response::json(itda::Json{{"clients", hub->clients.load()}, {"messages", hub->messages.load()}, {"deliveries", hub->deliveries.load()}, {"skipped", hub->skipped.load()},
+                                           {"rate", hub->rate}, {"threads", hub->server_threads}, {"cpu_ms", cpu_ms()}, {"rss_kib", rss_kib()}});
+}
 
 std::int64_t now_ns() { return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
+
+// This machine's clock, so a load client on another one can work out the difference between the two.
+http::Response time_now() { return http::Response::json(itda::Json{{"ns", now_ns()}}); }
+
+// Feeds ---------------------------------------------------------------------------------------------------------
 
 // An Upbit ticker as the exchange sends it (about 700 bytes), led by the time the relay sent it, so a client on
 // the same machine can measure the delay: steady_clock is the same clock in every process.
@@ -197,6 +217,8 @@ int main(int argc, char **argv) {
         const Settings settings = parse(argc, argv);
         raise_fd_limit();
         auto hub = std::make_shared<Hub>();
+        hub->rate = settings.source == "synthetic" ? settings.rate : 0;
+        hub->server_threads = static_cast<long>(settings.threads);
 
         // The feed runs on a thread of its own, so the server threads only write to clients.
         itda::EventLoop feed_loop;
@@ -209,6 +231,7 @@ int main(int argc, char **argv) {
         http::Router router;
         router.websocket("/ticker", subscriber, hub);
         router.get("/stats", stats, hub);
+        router.get("/time", time_now);
         std::fprintf(stderr, "relay: ws://%s:%u/ticker, %zu threads, source %s\n", settings.host.c_str(), settings.port, settings.threads, settings.source.c_str());
         http::run({.host = settings.host, .port = settings.port, .threads = settings.threads, .timeouts = {.ping = 0ms},
                    .limits = {.max_send_queue = 128 * 1024}}, router); // a client 128 KiB behind is disconnected

@@ -7,6 +7,12 @@
 The relay and the load client get separate CPUs (taskset): the first half of the CPUs for the relay, the rest
 for the load client, so they do not slow each other down. Results go to results/<time>.json, and a table
 of medians is printed.
+
+Two machines: start the relay on one (./relay --host 0.0.0.0 --threads 2 --rate 100) and give its address on the other:
+
+    python3 scripts/bench.py build --url ws://192.168.0.10:8080/ticker --grid 500:100,1000:100
+
+The relay keeps running, so its rate and threads are the ones it was started with (the rate in the grid is ignored).
 """
 import argparse, json, os, shutil, signal, socket, statistics, subprocess, sys, time, urllib.request
 
@@ -38,26 +44,39 @@ def pinned(command, cpus):
     return command
 
 
+def relay_stats(url):
+    base = "http://" + url.split("://", 1)[1].split("/", 1)[0]
+    with urllib.request.urlopen(base + "/stats", timeout=10) as response:
+        return json.load(response)
+
+
+def run_load(build, clients, url, args, cpus):
+    load_threads = args.load_threads or max(1, len(cpus or os.sched_getaffinity(0)))
+    out = subprocess.run(pinned([os.path.join(build, "load"), "--url", url, "--connections", str(clients),
+                                 "--threads", str(load_threads), "--warmup", str(args.warmup),
+                                 "--duration", str(args.duration)], cpus),
+                         capture_output=True, text=True, timeout=300)
+    if out.returncode != 0:
+        raise RuntimeError(out.stderr)
+    result = json.loads(out.stdout)
+    result.update(expected_per_s=clients * result["rate"], load_threads=load_threads)
+    result["relay"] = {"skipped": result["skipped"]}  # skipped > 0: the relay could not keep up with the feed
+    return result
+
+
 def run_once(build, clients, rate, args, port):
+    if args.url:
+        end = time.time() + 30
+        while relay_stats(args.url)["clients"] > 0 and time.time() < end:  # the previous run's are leaving
+            time.sleep(0.5)
+        return run_load(build, clients, args.url, args, None)
     relay_cpus, load_cpus = cpu_split(args.server_threads)
     relay = subprocess.Popen(pinned([os.path.join(build, "relay"), "--source", "synthetic", "--rate", str(rate),
                                      "--threads", str(args.server_threads), "--port", str(port)], relay_cpus),
                              stderr=subprocess.DEVNULL)
     try:
         wait_for_port(port)
-        load_threads = args.load_threads or max(1, len(load_cpus or [1]))
-        out = subprocess.run(pinned([os.path.join(build, "load"), "--url", f"ws://127.0.0.1:{port}/ticker",
-                                     "--connections", str(clients), "--threads", str(load_threads),
-                                     "--warmup", str(args.warmup), "--duration", str(args.duration),
-                                     "--server-pid", str(relay.pid)], load_cpus),
-                             capture_output=True, text=True, timeout=300)
-        if out.returncode != 0:
-            raise RuntimeError(out.stderr)
-        result = json.loads(out.stdout)
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/stats", timeout=5) as response:
-            result["relay"] = json.load(response)  # skipped > 0: the relay could not keep up with the feed
-        result.update(rate=rate, expected_per_s=clients * rate, server_threads=args.server_threads, load_threads=load_threads)
-        return result
+        return run_load(build, clients, f"ws://127.0.0.1:{port}/ticker", args, load_cpus or [0])
     finally:
         relay.send_signal(signal.SIGINT)
         try:
@@ -75,9 +94,13 @@ def main():
     parser.add_argument("--load-threads", type=int, default=0, help="0: one per CPU left for the load client")
     parser.add_argument("--warmup", type=float, default=3)
     parser.add_argument("--duration", type=float, default=10)
+    parser.add_argument("--url", help="a relay already running elsewhere, instead of starting one here")
     args = parser.parse_args()
 
     grid = [tuple(map(int, pair.split(":"))) for pair in args.grid.split(",")]
+    if args.url:
+        rate = relay_stats(args.url)["rate"]
+        grid = list(dict.fromkeys((clients, rate) for clients, _ in grid))
     machine = {"cpus": len(os.sched_getaffinity(0)), "kernel": os.uname().release,
                "cpu_model": next((line.split(":", 1)[1].strip() for line in open("/proc/cpuinfo") if line.startswith("model name")), "?")}
     print(f"{machine['cpus']} CPUs, {machine['cpu_model']}, Linux {machine['kernel']}", file=sys.stderr)

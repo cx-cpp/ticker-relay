@@ -99,6 +99,86 @@ Every run in the table delivered all messages, with no connection dropped and no
 - **Spread between sessions:** an earlier session measured p50 10.1 ms (5,000) and 54 ms (10,000) for the itda relay.
   The rows for 5,000 and 10,000 clients were measured back to back; the smaller ones were not.
 
+### io_uring
+
+Building itda with `-DRELAY_IOURING=ON` gave no gain for this load. One run of the grid (3 runs per row, median),
+measured in a later session than the epoll rows, so small differences may be noise:
+
+| clients | build | p50 ms | p99 ms | CPU % | RSS MiB |
+|---:|---|---:|---:|---:|---:|
+| 5,000 | epoll | 5.0 | 19.2 | 583 | 73 |
+| | io_uring | 6.6 | 41.9 | 618 | 80 |
+| 10,000 | epoll | 43.0 | 73.8 | 679 | 167 |
+| | io_uring | 34.2 | 117.0 | 677 | 216 |
+
+No messages were lost and no connection dropped with either build. epoll stays the default.
+
+## Two machines
+
+The relay on one machine, the load client on the other, both on wired Ethernet. The load client estimates the difference
+between the two clocks from the relay's `/time`; the delay is then off by at most half the round trip it prints as
+`clock_rtt_us`. 1 Gbps carries about 150,000 of these messages a second, so for 100 messages a second stay at 1,500
+clients or fewer.
+
+A relay binary that needs nothing installed on the other machine:
+
+```sh
+cmake -S . -B build-static -DCMAKE_EXE_LINKER_FLAGS=-static -DOPENSSL_USE_STATIC_LIBS=ON
+cmake --build build-static -j --target relay
+CGO_ENABLED=0 go -C go build -o ../build-static/relay-go .
+scp build-static/relay build-static/relay-go user@192.168.0.10:
+```
+
+```sh
+# on the relay's machine
+./relay --host 0.0.0.0 --threads 2 --rate 100
+./relay-go --host 0.0.0.0 --threads 2 --rate 100 --port 8081   # to compare, one at a time
+
+# on the other
+python3 scripts/bench.py build --url ws://192.168.0.10:8080/ticker --grid 500:100,1000:100,1500:100
+```
+
+### 테스트에 참여하시는 분
+
+빌드 없이 아래 명령만 따라 하시면 됩니다.
+
+```text
+두 컴퓨터 모두 랜선을 연결하고, 다른 프로그램은 닫으세요. 설치할 것은 없고, 접속하는 컴퓨터에 python3만 있으면 됩니다.
+
+[두 컴퓨터 모두] 내려받고 압축 풀기
+  wget https://github.com/ieum-cpp/ticker-relay/releases/download/bench-20261220/ticker-relay-bench.tar.gz
+  tar xzf ticker-relay-bench.tar.gz
+  cd ticker-relay-bench
+
+[서버 컴퓨터] CPU 수와 IP 확인
+  nproc
+  hostname -I
+
+[서버 컴퓨터] 서버 켜기 (켜 둔 채로 두세요)
+  ./relay --host 0.0.0.0 --threads 4 --rate 100
+
+[접속 컴퓨터] 측정 (서버IP는 위에서 확인한 주소로 바꾸세요)
+  python3 bench.py . --url ws://서버IP:8080/ticker --grid 500:100,1000:100,1500:100
+
+[서버 컴퓨터] Ctrl+C로 끄고 Go 서버 켜기
+  ./relay-go --host 0.0.0.0 --threads 4 --rate 100
+
+[접속 컴퓨터] 같은 명령으로 한 번 더 측정
+  python3 bench.py . --url ws://서버IP:8080/ticker --grid 500:100,1000:100,1500:100
+
+[접속 컴퓨터] 보내 주실 파일 확인 (json 파일 2개)
+  ls results
+
+[두 컴퓨터] CPU 이름과 랜 속도도 알려 주세요
+  lscpu | grep "Model name"
+  grep . /sys/class/net/*/speed
+
+--threads는 서버의 CPU 수보다 1 작게, 최대 7로 하세요.
+접속이 안 되면 서버에서: sudo ufw allow 8080/tcp
+측정이 끝나면: sudo ufw delete allow 8080/tcp
+1Gbps 랜에서는 1500명 부근에서 네트워크가 먼저 찰 수 있습니다.
+```
+
 ## Compare with Go
 
 `go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only; messages waiting for a client are written together, as itda does). It needs Go 1.21 or newer.
