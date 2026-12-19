@@ -69,6 +69,36 @@ WSL 2 runs a real Linux kernel, so the steps above work as they are.
 - `nproc` and `free -g` show what WSL may use; `%UserProfile%\.wslconfig` raises it.
 - Run the relay and the load client both inside WSL.
 
+## Results
+
+One machine: AMD Ryzen 7 8845HS (8 cores, 16 logical CPUs), WSL2 (Linux 6.6.87.2), loopback, synthetic feed of 100
+messages a second (about 700 bytes each), ieum v0.4.0, Go 1.21. The relay ran on 8 logical CPUs (4 physical cores) with
+7 server threads, the load client on the other 8. Each value is the median of 3 runs. The Go relay (`go/main.go`,
+gorilla/websocket) was written for this comparison.
+
+![Delay, CPU and memory at 5,000 and 10,000 clients](docs/go-comparison.svg)
+
+| clients | deliveries/s | relay | p50 ms | p99 ms | CPU % | RSS MiB |
+|---:|---:|---|---:|---:|---:|---:|
+| 100 | 10,000 | itda | 0.41 | 1.13 | 28 | 7 |
+| | | Go | 0.48 | 0.99 | 34 | 13 |
+| 1,000 | 100,000 | itda | 1.37 | 3.59 | 149 | 20 |
+| | | Go | 1.46 | 2.77 | 157 | 39 |
+| 2,000 | 200,000 | itda | 2.25 | 4.60 | 262 | 33 |
+| | | Go | 2.44 | 4.51 | 308 | 66 |
+| 5,000 | 500,000 | itda | 5.0 | 19.2 | 583 | 73 |
+| | | Go | 7.1 | 15.0 | 769 | 148 |
+| 10,000 | 1,000,000 | itda | 43.0 | 73.8 | 679 | 167 |
+| | | Go | 23.9 | 61.5 | 765 | 293 |
+
+Every run in the table delivered all messages, with no connection dropped and nothing skipped.
+
+- **5,000 clients:** delay is about the same; itda used 24% less CPU and half the memory.
+- **10,000 clients:** Go had the lower delay. The load client used 754 to 774% of its 800% while reading from the itda
+  relay, so this difference cannot be attributed to the relay alone on one machine.
+- **Spread between sessions:** an earlier session measured p50 10.1 ms (5,000) and 54 ms (10,000) for the itda relay.
+  The rows for 5,000 and 10,000 clients were measured back to back; the smaller ones were not.
+
 ## Compare with Go
 
 `go/main.go` is the same relay written in Go with gorilla/websocket (synthetic feed only; messages waiting for a client are written together, as itda does). It needs Go 1.21 or newer.
